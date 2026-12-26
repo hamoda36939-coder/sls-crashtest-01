@@ -40,25 +40,32 @@ jobs:
           cat > /home/runner/print_classes.py <<'PY'
           import re, sys
           path = '/home/runner/dump/dump.cs'
-          want = ['CommentManager', 'ChatManager', 'Chat', 'Message']
+          want = ['CommentManager', 'ChatManager', 'Chat', 'Message', 'StreamChatController']
           try:
-              text = open(path, encoding='utf-8', errors='replace').read()
+              lines = open(path, encoding='utf-8', errors='replace').read().splitlines()
           except Exception as e:
               print('NO_DUMP_CS', e); sys.exit(0)
-          lines = text.splitlines()
           print('DUMP_LINES', len(lines))
+          decl = re.compile(r'^(?:public|internal|private|protected)\s+(?:sealed\s+|abstract\s+|static\s+)*(?:class|struct|enum|interface)\s+([A-Za-z_][A-Za-z0-9_]*)\b')
+          index = {}
+          for i, l in enumerate(lines):
+              m = decl.match(l)
+              if m:
+                  index.setdefault(m.group(1), []).append(i)
+          print('TOP_LEVEL_TYPES', len(index))
+          chatty = sorted([n for n in index if 'chat' in n.lower() or 'comment' in n.lower()])
+          print('CHAT_RELATED_TYPES', ', '.join(chatty))
           for name in want:
-              pat = re.compile(r'^\s*(?:\[[^\]]*\]\s*)*(?:public |internal |private |protected |).*\b(?:class|struct|enum|interface)\s+' + name + r'\b')
-              hits = [i for i, l in enumerate(lines) if pat.search(l)]
-              print('CLASS', name, 'hits', len(hits))
-              for idx, start in enumerate(hits[:2]):
-                  out = [lines[start]]
-                  for l in lines[start + 1:]:
+              for idx, start in enumerate(index.get(name, [])[:1]):
+                  out = []
+                  for l in lines[start:]:
                       out.append(l)
-                      if l.strip() == '}' and not l.startswith('\t\t'):
+                      if l == '}' or l == '};':
                           break
-                  print('===== BEGIN %s #%d =====' % (name, idx))
-                  print('\n'.join(out[:400]))
-                  print('===== END %s #%d =====' % (name, idx))
+                  print('===== BEGIN %s =====' % name)
+                  print('\n'.join(out[:600]))
+                  print('===== END %s =====' % name)
+              if name not in index:
+                  print('===== MISSING %s =====' % name)
           PY
           python3 /home/runner/print_classes.py
