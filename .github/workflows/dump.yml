@@ -31,6 +31,7 @@ jobs:
         run: |
           set -x
           cd /home/runner
+          export DOTNET_ROLL_FORWARD=LatestMajor
           dotnet dumper/Il2CppDumper.dll slsapks/cfg/lib/arm64-v8a/libil2cpp.so slsapks/base/assets/bin/Data/Managed/Metadata/global-metadata.dat dump 2>&1 | tail -25
           ls -l dump
       - name: Print classes
