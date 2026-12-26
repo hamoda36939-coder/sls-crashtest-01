@@ -15,11 +15,12 @@ jobs:
       - name: Fetch build
         run: |
           set -x
-          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o "$RUNNER_TEMP/s.xapk" "https://store4.gofile.io/download/web/83e66136-98dd-46be-aa38-2e6526787f02/StreamerLife_1.7_full10_arm64.xapk"
-          ls -l "$RUNNER_TEMP/s.xapk"
-          sha256sum "$RUNNER_TEMP/s.xapk"
-          unzip -o -q "$RUNNER_TEMP/s.xapk" -d "$RUNNER_TEMP/apks"
-          ls -l "$RUNNER_TEMP/apks"
+          mkdir -p /home/runner/slsapks /home/runner/shots
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/83e66136-98dd-46be-aa38-2e6526787f02/StreamerLife_1.7_full10_arm64.xapk"
+          ls -l /home/runner/slsapks/s.xapk
+          sha256sum /home/runner/slsapks/s.xapk
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          ls -l /home/runner/slsapks
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -34,7 +35,8 @@ jobs:
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
           script: |
             set -x
-            APKS="$RUNNER_TEMP/apks"
+            APKS=/home/runner/slsapks
+            ls -l $APKS
             adb install-multiple -r -t "$APKS/com.CheesecakeDev.StreamerLifeSimulator.apk" "$APKS/config.arm64_v8a.apk" "$APKS/UnityDataAssetPack.apk" 2>&1 | tail -5
             adb shell pm list packages | grep -i cheesecake || echo "PKG_NOT_INSTALLED"
             adb shell dumpsys package com.CheesecakeDev.StreamerLifeSimulator | grep -E "versionName|versionCode|primaryCpuAbi" | head -5
@@ -42,8 +44,9 @@ jobs:
             adb shell monkey -p com.CheesecakeDev.StreamerLifeSimulator -c android.intent.category.LAUNCHER 1
             for i in $(seq 1 30); do
               sleep 10
+              adb exec-out screencap -p > /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null || true
+              echo "t=$((i*10))s top=$(adb shell dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity' | tr -s ' ' | cut -c1-90) shot=$(md5sum /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null | cut -d' ' -f1) size=$(stat -c%s /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null)"
               if ! adb shell pidof com.CheesecakeDev.StreamerLifeSimulator > /dev/null; then echo "PROCESS_GONE_AFTER_$((i*10))s"; break; fi
-              echo "alive_$((i*10))s $(adb shell dumpsys meminfo com.CheesecakeDev.StreamerLifeSimulator | grep -E 'TOTAL PSS|TOTAL:' | head -2 | tr '\n' ' ')"
             done
             echo "==== CRASH BUFFER ===="
             adb logcat -b crash -d -v threadtime | tail -300
