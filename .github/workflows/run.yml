@@ -40,7 +40,7 @@ jobs:
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 33
+          api-level: 30
           target: google_apis
           arch: x86_64
           profile: pixel_5
@@ -52,6 +52,9 @@ jobs:
           script: |
             set -x
             ls -l /home/runner/slsapks
+            adb shell getprop ro.product.cpu.abilist
+            adb shell getprop ro.product.cpu.abilist64
+            adb shell getprop ro.product.cpu.abilist32
             adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -5
             adb shell pm list packages | grep -i cheesecake || echo PKG_NOT_INSTALLED
             adb shell dumpsys package com.CheesecakeDev.StreamerLifeSimulator | grep -E "versionName|versionCode|primaryCpuAbi" | head -5
