@@ -17,7 +17,6 @@ jobs:
           set -x
           mkdir -p /home/runner/slsapks /home/runner/shots
           curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk"
-          ls -l /home/runner/slsapks/s.xapk
           sha256sum /home/runner/slsapks/s.xapk
           unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
           ls -l /home/runner/slsapks
@@ -26,49 +25,82 @@ jobs:
           import base64, io, sys
           from PIL import Image
           im = Image.open(sys.argv[1]).convert("RGB")
-          w = 360
+          w = 380
           h = max(1, int(im.height * w / im.width))
           im = im.resize((w, h))
           buf = io.BytesIO()
-          im.save(buf, "JPEG", quality=65)
+          im.save(buf, "JPEG", quality=70)
           b = base64.b64encode(buf.getvalue()).decode()
           print("SHOTBASE64_BEGIN " + str(len(b)))
           for i in range(0, len(b), 3000):
               print("B64:" + b[i:i+3000])
           print("SHOTBASE64_END")
           PY
+          cat > /home/runner/tap_consent.py <<'PY'
+          import re, subprocess, sys
+          try:
+              xml = open('/home/runner/ui.xml', encoding='utf-8', errors='replace').read()
+          except Exception as e:
+              print("NO_UI_XML", e); sys.exit(0)
+          nodes = re.findall(r'<node[^>]*>', xml)
+          target = None
+          for n in nodes:
+              t = re.search(r'text="([^"]*)"', n)
+              if t and t.group(1).strip().lower() in ("consent", "موافق", "agree", "accept"):
+                  b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', n)
+                  if b:
+                      x1, y1, x2, y2 = map(int, b.groups())
+                      target = ((x1 + x2) // 2, (y1 + y2) // 2)
+                      print("FOUND", t.group(1), target)
+                      break
+          if not target:
+              print("NO_CONSENT_NODE")
+              for n in nodes:
+                  t = re.search(r'text="([^"]+)"', n)
+                  if t: print("TEXT:", t.group(1)[:40])
+              sys.exit(0)
+          subprocess.run(["adb", "shell", "input", "tap", str(target[0]), str(target[1])], check=False)
+          print("TAPPED", target)
+          PY
           cat > /home/runner/run_test.sh <<'SH'
           #!/bin/bash
           set -x
           PKG=com.CheesecakeDev.StreamerLifeSimulator
           adb shell getprop ro.product.cpu.abilist
-          adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -5
+          adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -3
           adb shell pm list packages | grep -i cheesecake || echo PKG_NOT_INSTALLED
-          adb shell dumpsys package $PKG | grep -E "versionName|versionCode|primaryCpuAbi" | head -5
           adb logcat -c || true
           adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
-          for i in $(seq 1 30); do
-            sleep 10
-            adb exec-out screencap -p > /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null || true
-            echo "t=$((i*10))s top=$(adb shell dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity' | tr -s ' ' | cut -c1-70) shot=$(md5sum /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null | cut -d' ' -f1)"
-            if ! adb shell pidof $PKG > /dev/null; then echo "PROCESS_GONE_AFTER_$((i*10))s"; break; fi
+          sleep 25
+          adb shell uiautomator dump /sdcard/ui.xml 2>&1 | tail -1
+          adb shell cat /sdcard/ui.xml > /home/runner/ui.xml 2>/dev/null || true
+          wc -c /home/runner/ui.xml
+          python3 /home/runner/tap_consent.py
+          sleep 5
+          adb shell uiautomator dump /sdcard/ui2.xml 2>&1 | tail -1
+          adb shell cat /sdcard/ui2.xml > /home/runner/ui2.xml 2>/dev/null || true
+          python3 /home/runner/tap_consent.py
+          for i in $(seq 1 24); do
+            sleep 15
+            T=$((i*15+30))
+            adb exec-out screencap -p > /home/runner/shots/s_$T.png 2>/dev/null || true
+            echo "t=${T}s shot=$(md5sum /home/runner/shots/s_$T.png 2>/dev/null | cut -d' ' -f1) top=$(adb shell dumpsys activity activities | grep -m1 -E 'topResumedActivity' | tr -s ' ' | cut -c1-60)"
+            if ! adb shell pidof $PKG > /dev/null; then echo "PROCESS_GONE_AFTER_${T}s"; break; fi
           done
-          adb exec-out screencap -p > /home/runner/shots/final.png 2>/dev/null || true
-          echo "==== SCREENSHOT 60s ===="
-          python3 /home/runner/shot.py /home/runner/shots/shot_060.png || echo SHOT60_FAILED
-          echo "==== SCREENSHOT FINAL ===="
-          python3 /home/runner/shot.py /home/runner/shots/final.png || echo SHOTFINAL_FAILED
+          for T in 45 120 240 420 500; do
+            if [ -f /home/runner/shots/s_$T.png ]; then
+              echo "==== SCREENSHOT t=$T ===="
+              python3 /home/runner/shot.py /home/runner/shots/s_$T.png || echo SHOT_FAIL_$T
+            fi
+          done
           echo "==== CRASH BUFFER ===="
-          adb logcat -b crash -d -v threadtime | tail -200
+          adb logcat -b crash -d -v threadtime | tail -100
           echo "==== FATAL FILTER ===="
-          adb logcat -d -v threadtime | grep -iE "FATAL|AndroidRuntime|tombstone|lowmemorykiller|am_kill|DEBUG|signal |backtrace|il2cpp|Unity|Exception|SIGSEGV|SIGABRT|abort" | tail -300
-          echo "==== TOMBSTONES ===="
-          adb root > /dev/null 2>&1 || true
-          sleep 2
-          adb shell ls -l /data/tombstones 2>&1 | tail -5
-          adb shell "cat /data/tombstones/tombstone_00 2>/dev/null" | head -100
+          adb logcat -d -v threadtime | grep -iE "FATAL|AndroidRuntime|tombstone|lowmemorykiller|am_kill|DEBUG   |signal |backtrace|il2cpp|Exception|SIGSEGV|SIGABRT" | tail -120
+          echo "==== UNITY LINES ===="
+          adb logcat -d -v threadtime | grep -iE "Unity|il2cpp" | tail -80
           echo "==== LOGCAT TAIL ===="
-          adb logcat -d -v threadtime | tail -200
+          adb logcat -d -v threadtime | tail -80
           SH
           chmod +x /home/runner/run_test.sh
           wc -l /home/runner/run_test.sh
