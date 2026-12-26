@@ -1,0 +1,60 @@
+name: sls-interop
+on:
+  workflow_dispatch:
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch build
+        run: |
+          set -x
+          mkdir -p /home/runner/slsapks /home/runner/out
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk"
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          cd /home/runner/slsapks
+          unzip -o -q com.CheesecakeDev.StreamerLifeSimulator.apk 'assets/bin/Data/Managed/Metadata/global-metadata.dat' -d base
+          unzip -o -q config.arm64_v8a.apk 'lib/arm64-v8a/libil2cpp.so' -d cfg
+          ls -l base/assets/bin/Data/Managed/Metadata/global-metadata.dat cfg/lib/arm64-v8a/libil2cpp.so
+      - name: Il2CppDumper with dummy dlls
+        run: |
+          set -x
+          URL=$(curl -s https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep -o '"browser_download_url": *"[^"]*"' | head -1 | cut -d'"' -f4)
+          curl -sL -o /home/runner/dumper.zip "$URL"
+          mkdir -p /home/runner/dumper && unzip -o -q /home/runner/dumper.zip -d /home/runner/dumper
+          cd /home/runner
+          export DOTNET_ROLL_FORWARD=LatestMajor
+          dotnet dumper/Il2CppDumper.dll slsapks/cfg/lib/arm64-v8a/libil2cpp.so slsapks/base/assets/bin/Data/Managed/Metadata/global-metadata.dat out 2>&1 | tail -15
+          ls -l out
+          ls -l out/DummyDll 2>/dev/null | head -20
+          ls out/DummyDll 2>/dev/null | wc -l
+      - name: Cpp2IL
+        continue-on-error: true
+        run: |
+          set -x
+          export DOTNET_ROLL_FORWARD=LatestMajor
+          dotnet tool install --global Cpp2IL 2>&1 | tail -5
+          export PATH="$PATH:/home/runner/.dotnet/tools"
+          Cpp2IL --version 2>&1 | tail -3 || true
+          cd /home/runner
+          Cpp2IL --game-path /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk --output-as dummydll --output-root /home/runner/cpp2il_out 2>&1 | tail -25 || true
+          ls -l /home/runner/cpp2il_out 2>/dev/null | head -20
+      - name: Package and upload
+        run: |
+          set -x
+          cd /home/runner
+          mkdir -p pack
+          cp -r out/DummyDll pack/DummyDll 2>/dev/null || true
+          cp out/dump.cs pack/dump.cs 2>/dev/null || true
+          cp out/il2cpp.h pack/il2cpp.h 2>/dev/null || true
+          cp -r cpp2il_out pack/cpp2il_out 2>/dev/null || true
+          du -sh pack/* 2>/dev/null
+          cd pack
+          zip -q -r /home/runner/sls_interop.zip .
+          ls -l /home/runner/sls_interop.zip
+          unzip -l /home/runner/sls_interop.zip | tail -5
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4)
+          echo "SERVER=$SERVER"
+          RESP=$(curl -s -F "file=@/home/runner/sls_interop.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile")
+          echo "UPLOAD_RESPONSE=$RESP"
+          echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1
