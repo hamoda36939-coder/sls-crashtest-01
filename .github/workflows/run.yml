@@ -37,6 +37,41 @@ jobs:
               print("B64:" + b[i:i+3000])
           print("SHOTBASE64_END")
           PY
+          cat > /home/runner/run_test.sh <<'SH'
+          #!/bin/bash
+          set -x
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          adb shell getprop ro.product.cpu.abilist
+          adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -5
+          adb shell pm list packages | grep -i cheesecake || echo PKG_NOT_INSTALLED
+          adb shell dumpsys package $PKG | grep -E "versionName|versionCode|primaryCpuAbi" | head -5
+          adb logcat -c || true
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          for i in $(seq 1 30); do
+            sleep 10
+            adb exec-out screencap -p > /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null || true
+            echo "t=$((i*10))s top=$(adb shell dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity' | tr -s ' ' | cut -c1-70) shot=$(md5sum /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null | cut -d' ' -f1)"
+            if ! adb shell pidof $PKG > /dev/null; then echo "PROCESS_GONE_AFTER_$((i*10))s"; break; fi
+          done
+          adb exec-out screencap -p > /home/runner/shots/final.png 2>/dev/null || true
+          echo "==== SCREENSHOT 60s ===="
+          python3 /home/runner/shot.py /home/runner/shots/shot_060.png || echo SHOT60_FAILED
+          echo "==== SCREENSHOT FINAL ===="
+          python3 /home/runner/shot.py /home/runner/shots/final.png || echo SHOTFINAL_FAILED
+          echo "==== CRASH BUFFER ===="
+          adb logcat -b crash -d -v threadtime | tail -200
+          echo "==== FATAL FILTER ===="
+          adb logcat -d -v threadtime | grep -iE "FATAL|AndroidRuntime|tombstone|lowmemorykiller|am_kill|DEBUG|signal |backtrace|il2cpp|Unity|Exception|SIGSEGV|SIGABRT|abort" | tail -300
+          echo "==== TOMBSTONES ===="
+          adb root > /dev/null 2>&1 || true
+          sleep 2
+          adb shell ls -l /data/tombstones 2>&1 | tail -5
+          adb shell "cat /data/tombstones/tombstone_00 2>/dev/null" | head -100
+          echo "==== LOGCAT TAIL ===="
+          adb logcat -d -v threadtime | tail -200
+          SH
+          chmod +x /home/runner/run_test.sh
+          wc -l /home/runner/run_test.sh
       - name: Run on emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -49,36 +84,4 @@ jobs:
           disk-size: 8192
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
-          script: |
-            set -x
-            ls -l /home/runner/slsapks
-            adb shell getprop ro.product.cpu.abilist
-            adb shell getprop ro.product.cpu.abilist64
-            adb shell getprop ro.product.cpu.abilist32
-            adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -5
-            adb shell pm list packages | grep -i cheesecake || echo PKG_NOT_INSTALLED
-            adb shell dumpsys package com.CheesecakeDev.StreamerLifeSimulator | grep -E "versionName|versionCode|primaryCpuAbi" | head -5
-            adb logcat -c || true
-            adb shell monkey -p com.CheesecakeDev.StreamerLifeSimulator -c android.intent.category.LAUNCHER 1
-            for i in $(seq 1 30); do
-              sleep 10
-              adb exec-out screencap -p > /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null || true
-              echo "t=$((i*10))s top=$(adb shell dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity' | tr -s ' ' | cut -c1-80) shot=$(md5sum /home/runner/shots/shot_$(printf %03d $((i*10))).png 2>/dev/null | cut -d' ' -f1)"
-              if ! adb shell pidof com.CheesecakeDev.StreamerLifeSimulator > /dev/null; then echo "PROCESS_GONE_AFTER_$((i*10))s"; break; fi
-            done
-            adb exec-out screencap -p > /home/runner/shots/final.png 2>/dev/null || true
-            echo "==== SCREENSHOT 60s ===="
-            python3 /home/runner/shot.py /home/runner/shots/shot_060.png || echo SHOT60_FAILED
-            echo "==== SCREENSHOT FINAL ===="
-            python3 /home/runner/shot.py /home/runner/shots/final.png || echo SHOTFINAL_FAILED
-            echo "==== CRASH BUFFER ===="
-            adb logcat -b crash -d -v threadtime | tail -200
-            echo "==== FATAL FILTER ===="
-            adb logcat -d -v threadtime | grep -iE "FATAL|AndroidRuntime|tombstone|lowmemorykiller|am_kill|DEBUG|signal |backtrace|il2cpp|Unity|Exception|SIGSEGV|SIGABRT|abort" | tail -300
-            echo "==== TOMBSTONES ===="
-            adb root > /dev/null 2>&1 || true
-            sleep 2
-            adb shell ls -l /data/tombstones 2>&1 | tail -5
-            adb shell "cat /data/tombstones/tombstone_00 2>/dev/null" | head -100
-            echo "==== LOGCAT TAIL ===="
-            adb logcat -d -v threadtime | tail -200
+          script: bash /home/runner/run_test.sh
