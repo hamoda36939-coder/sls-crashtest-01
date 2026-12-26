@@ -16,7 +16,7 @@ jobs:
         run: |
           set -x
           mkdir -p /home/runner/slsapks /home/runner/shots
-          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk"
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/93b7b604-08b2-4a52-99ed-6ed24ae1eb12/StreamerLife_1.8_minimal_arm64.xapk"
           sha256sum /home/runner/slsapks/s.xapk
           unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
           ls -l /home/runner/slsapks
