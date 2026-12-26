@@ -1,0 +1,63 @@
+name: sls-dump
+on:
+  workflow_dispatch:
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch build
+        run: |
+          set -x
+          mkdir -p /home/runner/slsapks /home/runner/dump
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk"
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          cd /home/runner/slsapks
+          unzip -o -q com.CheesecakeDev.StreamerLifeSimulator.apk 'assets/bin/Data/Managed/Metadata/global-metadata.dat' -d base
+          unzip -o -q config.arm64_v8a.apk 'lib/arm64-v8a/libil2cpp.so' -d cfg
+          ls -l base/assets/bin/Data/Managed/Metadata/global-metadata.dat cfg/lib/arm64-v8a/libil2cpp.so
+          dotnet --version || echo NO_DOTNET
+          python3 -c "print(open('base/assets/bin/Data/Managed/Metadata/global-metadata.dat','rb').read(8).hex())"
+      - name: Get Il2CppDumper
+        run: |
+          set -x
+          URL=$(curl -s https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep -o '"browser_download_url": *"[^"]*"' | head -1 | cut -d'"' -f4)
+          echo "URL=$URL"
+          curl -sL -o /home/runner/dumper.zip "$URL"
+          ls -l /home/runner/dumper.zip
+          mkdir -p /home/runner/dumper && unzip -o -q /home/runner/dumper.zip -d /home/runner/dumper
+          ls -l /home/runner/dumper
+      - name: Run dumper
+        run: |
+          set -x
+          cd /home/runner
+          dotnet dumper/Il2CppDumper.dll slsapks/cfg/lib/arm64-v8a/libil2cpp.so slsapks/base/assets/bin/Data/Managed/Metadata/global-metadata.dat dump 2>&1 | tail -25
+          ls -l dump
+      - name: Print classes
+        run: |
+          set -x
+          cat > /home/runner/print_classes.py <<'PY'
+          import re, sys
+          path = '/home/runner/dump/dump.cs'
+          want = ['CommentManager', 'ChatManager', 'Chat', 'Message']
+          try:
+              text = open(path, encoding='utf-8', errors='replace').read()
+          except Exception as e:
+              print('NO_DUMP_CS', e); sys.exit(0)
+          lines = text.splitlines()
+          print('DUMP_LINES', len(lines))
+          for name in want:
+              pat = re.compile(r'^\s*(?:\[[^\]]*\]\s*)*(?:public |internal |private |protected |).*\b(?:class|struct|enum|interface)\s+' + name + r'\b')
+              hits = [i for i, l in enumerate(lines) if pat.search(l)]
+              print('CLASS', name, 'hits', len(hits))
+              for idx, start in enumerate(hits[:2]):
+                  out = [lines[start]]
+                  for l in lines[start + 1:]:
+                      out.append(l)
+                      if l.strip() == '}' and not l.startswith('\t\t'):
+                          break
+                  print('===== BEGIN %s #%d =====' % (name, idx))
+                  print('\n'.join(out[:400]))
+                  print('===== END %s #%d =====' % (name, idx))
+          PY
+          python3 /home/runner/print_classes.py
