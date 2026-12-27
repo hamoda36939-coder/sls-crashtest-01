@@ -1,0 +1,77 @@
+name: sls-prefs2
+on:
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch build
+        run: |
+          mkdir -p /home/runner/slsapks /home/runner/out
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk"
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          ls -l /home/runner/slsapks
+          cat > /home/runner/p.sh <<'SH'
+          #!/bin/bash
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          S=$GITHUB_STEP_SUMMARY
+          O=/home/runner/out
+          adb root >/dev/null 2>&1 || true
+          sleep 3
+          adb wait-for-device
+          adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -2
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          sleep 40
+          adb shell input tap 1694 911
+          sleep 10
+          adb shell input tap 1694 911
+          sleep 25
+          adb exec-out screencap -p > $O/menu.png 2>/dev/null || true
+          adb shell input tap 123 259
+          sleep 60
+          adb shell input tap 1694 911 || true
+          sleep 10
+          adb exec-out screencap -p > $O/game1.png 2>/dev/null || true
+          sleep 60
+          adb exec-out screencap -p > $O/game2.png 2>/dev/null || true
+          echo "### shared_prefs" >> $S
+          adb shell ls -l /data/data/$PKG/shared_prefs >> $S 2>&1 || true
+          echo '```xml' >> $S
+          adb shell "cat /data/data/$PKG/shared_prefs/*.xml" >> $S 2>&1 || true
+          echo '```' >> $S
+          echo "### internal files" >> $S
+          adb shell ls -lR /data/data/$PKG/files >> $S 2>&1 | head -40 || true
+          echo "### external files" >> $S
+          adb shell ls -lR /sdcard/Android/data/$PKG/files >> $S 2>&1 | head -60 || true
+          adb shell "cat /sdcard/Android/data/$PKG/files/*.json 2>/dev/null" >> $S 2>&1 | head -40 || true
+          adb shell "find /sdcard/Android/data/$PKG -type f 2>/dev/null" >> $S 2>&1 | head -40 || true
+          adb shell "cat /data/data/$PKG/shared_prefs/*.xml" > $O/prefs.xml 2>&1 || true
+          adb shell "ls -l /data/data/$PKG/shared_prefs" > $O/prefs_ls.txt 2>&1 || true
+          adb exec-out screencap -p > $O/after.png 2>/dev/null || true
+          cd $O && zip -q -9 /home/runner/prefs.zip * || true
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          RESP=$(curl -s -F "file=@/home/runner/prefs.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile") || true
+          PAGE=$(echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          echo "" >> $S
+          echo "zip: $PAGE" >> $S
+          SH
+          chmod +x /home/runner/p.sh
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096
+          heap-size: 512
+          disk-size: 8192
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash /home/runner/p.sh
