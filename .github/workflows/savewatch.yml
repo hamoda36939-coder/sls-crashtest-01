@@ -1,0 +1,96 @@
+name: sls-savewatch
+on:
+  workflow_dispatch:
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch build
+        run: |
+          mkdir -p /home/runner/slsapks /home/runner/out /home/runner/prefsnap
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/e4bbcc72-f9a7-4ba6-8e9f-4b050a175ab6/StreamerLife_control_nomod.xapk"
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          cat > /home/runner/w.sh <<'SH'
+          #!/bin/bash
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          S=$GITHUB_STEP_SUMMARY
+          O=/home/runner/out
+          P=/home/runner/prefsnap
+          adb root >/dev/null 2>&1 || true
+          sleep 3
+          adb wait-for-device
+          adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -2
+          adb logcat -c || true
+          adb logcat -b all -v threadtime > $O/logcat_full.txt 2>&1 &
+          LP=$!
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          sleep 40
+          adb shell input tap 1694 911
+          sleep 10
+          adb shell input tap 1694 911
+          sleep 20
+          BASE=$(adb shell "cat /data/data/$PKG/shared_prefs/*.xml" 2>/dev/null | md5sum | cut -d' ' -f1)
+          echo "baseline_prefs_md5: $BASE" >> $S
+          CHANGE="none"
+          XS="123 259 1170 259 585 800 585 500 1170 800 123 800 1694 911"
+          N=0
+          for MIN in $(seq 1 40); do
+            for T in 1 2 3 4 5; do
+              for XY in $XS; do
+                set -- $XY
+                adb shell input tap $1 $2 >/dev/null 2>&1 || true
+                sleep 3
+              done
+            done
+            adb exec-out screencap -p > $O/min_$(printf %02d $MIN).png 2>/dev/null || true
+            adb shell "cat /data/data/$PKG/shared_prefs/*.xml" > $P/snap_$(printf %02d $MIN).xml 2>/dev/null || true
+            CUR=$(md5sum $P/snap_$(printf %02d $MIN).xml | cut -d' ' -f1)
+            echo "min=$MIN prefs_md5=$CUR size=$(stat -c%s $P/snap_$(printf %02d $MIN).xml)" >> $S
+            if [ "$CUR" != "$BASE" ]; then
+              CHANGE="changed_at_min_$MIN"
+              cp $P/snap_$(printf %02d $MIN).xml $O/prefs_changed.xml
+              break
+            fi
+          done
+          echo "prefs_change: $CHANGE" >> $S
+          echo "### final shared_prefs" >> $S
+          adb shell "cat /data/data/$PKG/shared_prefs/*.xml" >> $S 2>&1 | head -100 || true
+          echo "### full data tree" >> $S
+          adb shell "ls -laR /data/data/$PKG" >> $S 2>&1 | head -60 || true
+          echo "### databases" >> $S
+          adb shell "ls -l /data/data/$PKG/databases 2>/dev/null" >> $S 2>&1 | head -20 || true
+          echo "### save-ish logcat" >> $S
+          grep -iE "save|playerprefs|money" $O/logcat_full.txt | grep -viE "savedstate|SavedState|autosave_disable" | tail -40 >> $S 2>/dev/null || true
+          kill $LP 2>/dev/null || true
+          adb shell "cat /data/data/$PKG/shared_prefs/*.xml" > $O/prefs_final.xml 2>&1 || true
+          adb shell "ls -laR /data/data/$PKG" > $O/datatree.txt 2>&1 || true
+          adb shell "ls -l /data/data/$PKG/databases" > $O/databases.txt 2>&1 || true
+          grep -iE "save|playerprefs|money" $O/logcat_full.txt > $O/logcat_save.txt 2>/dev/null || true
+          cd $O && zip -q -9 /home/runner/savewatch.zip * || true
+          ls -l /home/runner/savewatch.zip
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          RESP=$(curl -s -F "file=@/home/runner/savewatch.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile") || true
+          PAGE=$(echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          echo "" >> $S
+          echo "zip: $PAGE" >> $S
+          SH
+          chmod +x /home/runner/w.sh
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096
+          heap-size: 512
+          disk-size: 8192
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash /home/runner/w.sh
