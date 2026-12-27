@@ -1,0 +1,74 @@
+name: sls-abort
+on:
+  workflow_dispatch:
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch build
+        run: |
+          mkdir -p /home/runner/slsapks /home/runner/out
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/ca34aba9-75a7-4e26-a775-fe3747598e93/StreamerLife_v27.xapk"
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          ls -l /home/runner/slsapks
+          cat > /home/runner/a.sh <<'SH'
+          #!/bin/bash
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          S=$GITHUB_STEP_SUMMARY
+          O=/home/runner/out
+          adb root >/dev/null 2>&1 || true
+          sleep 3
+          adb wait-for-device
+          adb install-multiple -r -t /home/runner/slsapks/*.apk 2>&1 | tail -2
+          adb logcat -c || true
+          adb logcat -b all -v threadtime > $O/logcat.txt 2>&1 &
+          LP=$!
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          sleep 40
+          kill $LP 2>/dev/null || true
+          adb logcat -b crash -d -v threadtime > $O/crashbuf.txt 2>&1 || true
+          adb shell "cat /data/tombstones/tombstone_00 2>/dev/null" > $O/tomb.txt 2>&1 || true
+          adb shell dmesg | tail -40 > $O/dmesg.txt 2>&1 || true
+          grep -n -A 40 "Fatal signal" $O/logcat.txt > $O/fatal_ctx.txt 2>/dev/null || true
+          grep -inE "abort message|Abort message|libmain|libBootstrap|libcoreclr|libhostfxr|libdobby|mono|il2cpp|MelonLoader|dotnet|coreclr|dlopen|undefined symbol|cannot locate" $O/logcat.txt > $O/wide.txt 2>/dev/null || true
+          {
+            echo "## ABORT READ"
+            echo ""
+            echo "### fatal context"
+            echo '```'
+            head -60 $O/fatal_ctx.txt 2>/dev/null
+            echo '```'
+            echo "### wide lines"
+            echo '```'
+            head -60 $O/wide.txt 2>/dev/null
+            echo '```'
+            echo "### tombstone head"
+            echo '```'
+            head -45 $O/tomb.txt 2>/dev/null
+            echo '```'
+            echo "### crash buffer"
+            echo '```'
+            head -30 $O/crashbuf.txt 2>/dev/null
+            echo '```'
+          } >> $S
+          SH
+          chmod +x /home/runner/a.sh
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096
+          heap-size: 512
+          disk-size: 8192
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash /home/runner/a.sh
