@@ -1,0 +1,185 @@
+name: sls-work2
+on:
+  workflow_dispatch:
+jobs:
+  blocks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: All
+        continue-on-error: true
+        run: |
+          S=$GITHUB_STEP_SUMMARY
+          echo "## BLOCKS" >> $S
+          mkdir -p /home/runner/slsapks /home/runner/dump
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk" || true
+          echo "fetch: $(stat -c%s /home/runner/slsapks/s.xapk 2>/dev/null)" >> $S
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks || true
+          cd /home/runner/slsapks
+          unzip -o -q com.CheesecakeDev.StreamerLifeSimulator.apk 'assets/bin/Data/Managed/Metadata/global-metadata.dat' -d base || true
+          unzip -o -q config.arm64_v8a.apk 'lib/arm64-v8a/libil2cpp.so' -d cfg || true
+          URL=$(curl -s https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep -o '"browser_download_url": *"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          curl -sL -o /home/runner/dumper.zip "$URL" || true
+          mkdir -p /home/runner/dumper && unzip -o -q /home/runner/dumper.zip -d /home/runner/dumper || true
+          cd /home/runner
+          export DOTNET_ROLL_FORWARD=LatestMajor
+          script -qec "dotnet dumper/Il2CppDumper.dll slsapks/cfg/lib/arm64-v8a/libil2cpp.so slsapks/base/assets/bin/Data/Managed/Metadata/global-metadata.dat dump" /dev/null 2>&1 | tail -3 || true
+          sleep 3
+          echo "dump_lines: $(wc -l < /home/runner/dump/dump.cs 2>/dev/null)" >> $S
+          cat > /home/runner/x.py <<'PY'
+          import re, bisect
+          lines = open('/home/runner/dump/dump.cs', encoding='utf-8', errors='replace').read().splitlines()
+          decl = re.compile(r'^\s*(?:public|internal|private|protected)\s+(?:sealed\s+|abstract\s+|static\s+|partial\s+)*(?:class|struct|enum|interface)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::|$)')
+          blocks = []
+          i = 0
+          while i < len(lines):
+              m = decl.match(lines[i])
+              if m:
+                  j = i + 1
+                  while j < len(lines) and lines[j] != '}':
+                      j += 1
+                  blocks.append((m.group(1), i, min(j, len(lines) - 1)))
+                  i = j + 1
+              else:
+                  i += 1
+          starts = [b[1] for b in blocks]
+          def owner(ln):
+              k = bisect.bisect_right(starts, ln) - 1
+              return blocks[k][0] if k >= 0 else '?'
+          tdi = {}
+          for name, s, e in blocks:
+              for back in range(1, 6):
+                  if s - back >= 0:
+                      mm = re.match(r'\s*// TypeDefIndex: (\d+)', lines[s - back])
+                      if mm:
+                          tdi[int(mm.group(1))] = (name, s, e)
+                          break
+          out = ['// Streamer Life 1.8 fixed2 arm64 - Il2CppDumper dump.cs',
+                 '// dump lines: %d, top-level types: %d' % (len(lines), len(blocks))]
+          want = ['Globals', 'CounterManager', 'Chat', 'FastNetPage', 'FastNetPackage', 'InternetManager', 'InternetSetter']
+          for nm in want:
+              for (name, s, e) in [b for b in blocks if b[0] == nm][:2]:
+                  out.append('')
+                  out.append('// ============ %s (lines %d-%d) ============' % (name, s + 1, e + 1))
+                  out.extend(lines[s:e + 1])
+          for idx in (2260, 2009):
+              if idx in tdi and tdi[idx][0] not in want:
+                  name, s, e = tdi[idx]
+                  out.append('')
+                  out.append('// ============ %s (TypeDefIndex %d, lines %d-%d) ============' % (name, idx, s + 1, e + 1))
+                  out.extend(lines[s:e + 1])
+          out.append('')
+          out.append('// ============ MONEY MAP ============')
+          pat = re.compile(r'\b(money|cash|coins?|balance|wallet|currency|dollars?|bank|salary|income)\b', re.I)
+          hits = 0
+          for idx, l in enumerate(lines):
+              if pat.search(l) and (';' in l or '(' in l or '=' in l):
+                  hits += 1
+                  out.append('// %s :: %s' % (owner(idx), l.strip()[:200]))
+          out.append('// total money-ish members: %d' % hits)
+          txt = '\n'.join(out)
+          open('/home/runner/out_blocks.cs', 'w', encoding='utf-8').write(txt)
+          print('OUT_LINES', len(out), 'CHARS', len(txt))
+          PY
+          python3 /home/runner/x.py || true
+          echo "out_chars: $(stat -c%s /home/runner/out_blocks.cs 2>/dev/null)" >> $S
+          cd /home/runner
+          zip -q -9 blocks.zip out_blocks.cs || true
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          RESP=$(curl -s -F "file=@/home/runner/blocks.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile") || true
+          PAGE=$(echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          echo "page: $PAGE" >> $S
+  control:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch build
+        run: |
+          mkdir -p /home/runner/slsapks /home/runner/shots
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/e4bbcc72-f9a7-4ba6-8e9f-4b050a175ab6/StreamerLife_control_nomod.xapk"
+          sha256sum /home/runner/slsapks/s.xapk | tee /home/runner/sha.txt
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          ls -l /home/runner/slsapks
+          python3 -m pip install --quiet pillow || true
+          cat > /home/runner/shot.py <<'PY'
+          import base64, io, sys
+          from PIL import Image
+          im = Image.open(sys.argv[1]).convert("RGB")
+          w = 380
+          h = max(1, int(im.height * w / im.width))
+          im = im.resize((w, h))
+          buf = io.BytesIO()
+          im.save(buf, "JPEG", quality=70)
+          b = base64.b64encode(buf.getvalue()).decode()
+          print("SHOTBASE64_BEGIN " + str(len(b)))
+          for i in range(0, len(b), 3000):
+              print("B64:" + b[i:i+3000])
+          print("SHOTBASE64_END")
+          PY
+          cat > /home/runner/run_test.sh <<'SH'
+          #!/bin/bash
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          S=$GITHUB_STEP_SUMMARY
+          INSTALL=$(adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -2)
+          adb shell pm list packages | grep -i cheesecake || INSTALL="$INSTALL NOT_INSTALLED"
+          adb logcat -c || true
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          sleep 30
+          adb shell input tap 1694 911
+          sleep 8
+          adb shell input tap 1694 911
+          sleep 10
+          adb exec-out screencap -p > /home/runner/shots/menu.png 2>/dev/null || true
+          adb shell input tap 123 259
+          LAST=0
+          GONE="no"
+          for i in $(seq 1 30); do
+            sleep 10
+            T=$((i*10))
+            adb exec-out screencap -p > /home/runner/shots/L_$T.png 2>/dev/null || true
+            if adb shell pidof $PKG > /dev/null; then LAST=$T; else GONE="yes_after_${T}s"; break; fi
+          done
+          for T in 10 30 60 120 180 300; do
+            if [ -f /home/runner/shots/L_$T.png ]; then python3 /home/runner/shot.py /home/runner/shots/L_$T.png > /home/runner/shots/b64_$T.txt 2>/dev/null || true; fi
+          done
+          python3 /home/runner/shot.py /home/runner/shots/menu.png > /home/runner/shots/b64_menu.txt 2>/dev/null || true
+          FATALS=$(adb logcat -d -v threadtime | grep -iE "FATAL|SIGTRAP|SIGSEGV|SIGABRT|AndroidRuntime|libndk" | tail -25)
+          {
+            echo "## CONTROL RESULT"
+            echo ""
+            echo "install: $INSTALL"
+            echo ""
+            echo "alive_until: ${LAST}s   gone: $GONE"
+            echo ""
+            echo "sha256: $(cat /home/runner/sha.txt)"
+            echo ""
+            echo "### fatal lines"
+            echo ""
+            echo "$FATALS"
+          } >> $S
+          cd /home/runner/shots && zip -q -9 /home/runner/shots.zip *.png || true
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          RESP=$(curl -s -F "file=@/home/runner/shots.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile") || true
+          PAGE=$(echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          echo "" >> $S
+          echo "shots: $PAGE" >> $S
+          SH
+          chmod +x /home/runner/run_test.sh
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096
+          heap-size: 512
+          disk-size: 8192
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash /home/runner/run_test.sh
