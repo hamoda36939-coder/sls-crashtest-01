@@ -1,0 +1,99 @@
+name: sls-crashread
+on:
+  workflow_dispatch:
+jobs:
+  c:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch build
+        run: |
+          mkdir -p /home/runner/slsapks /home/runner/out
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk"
+          sha256sum /home/runner/slsapks/s.xapk | tee /home/runner/sha.txt
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          ls -l /home/runner/slsapks
+          cat > /home/runner/crash_test.sh <<'SH'
+          #!/bin/bash
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          S=$GITHUB_STEP_SUMMARY
+          O=/home/runner/out
+          adb root >/dev/null 2>&1 || true
+          sleep 3
+          adb wait-for-device
+          adb shell getprop ro.product.cpu.abilist
+          INSTALL=$(adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -2)
+          adb logcat -c || true
+          adb logcat -b all -v threadtime > $O/logcat_full.txt 2>&1 &
+          LOGCAT_PID=$!
+          sleep 2
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          sleep 30
+          adb shell input tap 1694 911
+          sleep 8
+          adb shell input tap 1694 911
+          sleep 10
+          adb exec-out screencap -p > $O/menu.png 2>/dev/null || true
+          DEATH=0
+          adb shell input tap 123 259
+          for i in $(seq 1 60); do
+            sleep 2
+            T=$((i*2))
+            if ! adb shell pidof $PKG > /dev/null 2>&1; then DEATH=$T; break; fi
+          done
+          sleep 2
+          adb exec-out screencap -p > $O/death.png 2>/dev/null || true
+          adb logcat -b crash -d -v threadtime > $O/crash_buffer.txt 2>&1 || true
+          adb shell dumpsys dropbox --print data_app_crash > $O/dropbox_crash.txt 2>&1 || true
+          adb shell ls -l /data/tombstones > $O/tombstones_list.txt 2>&1 || true
+          adb shell "cat /data/tombstones/tombstone_00 /data/tombstones/tombstone_01 2>/dev/null" > $O/tombstones.txt 2>&1 || true
+          adb shell dmesg | tail -60 > $O/dmesg.txt 2>&1 || true
+          kill $LOGCAT_PID 2>/dev/null || true
+          sleep 2
+          tail -60 $O/logcat_full.txt > $O/logcat_last60.txt 2>/dev/null || true
+          grep -inE "Fatal signal|SIGTRAP|SIGSEGV|SIGABRT|libndk|libil2cpp|mono|melon|backtrace|#0[0-9]|Abort message" $O/logcat_full.txt | tail -80 > $O/crash_filtered.txt 2>/dev/null || true
+          TB=$(head -60 $O/tombstones.txt 2>/dev/null)
+          CF=$(tail -40 $O/crash_filtered.txt 2>/dev/null)
+          {
+            echo "## CRASH READ"
+            echo ""
+            echo "install: $INSTALL"
+            echo ""
+            echo "death_after_new_game_s: $DEATH"
+            echo ""
+            echo "### filtered"
+            echo '```'
+            echo "$CF"
+            echo '```'
+            echo "### tombstone head"
+            echo '```'
+            echo "$TB"
+            echo '```'
+          } >> $S
+          cd $O && zip -q -9 /home/runner/crash_out.zip * || true
+          ls -l /home/runner/crash_out.zip
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          RESP=$(curl -s -F "file=@/home/runner/crash_out.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile") || true
+          PAGE=$(echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          echo "" >> $S
+          echo "zip: $PAGE" >> $S
+          SH
+          chmod +x /home/runner/crash_test.sh
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096
+          heap-size: 512
+          disk-size: 8192
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash /home/runner/crash_test.sh
