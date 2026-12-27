@@ -1,0 +1,92 @@
+name: sls-control
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm || true
+      - name: Fetch build
+        run: |
+          set -x
+          mkdir -p /home/runner/slsapks /home/runner/shots
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/e4bbcc72-f9a7-4ba6-8e9f-4b050a175ab6/StreamerLife_control_nomod.xapk"
+          sha256sum /home/runner/slsapks/s.xapk
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          ls -l /home/runner/slsapks
+          python3 -m pip install --quiet pillow || echo NO_PIL
+          cat > /home/runner/shot.py <<'PY'
+          import base64, io, sys
+          from PIL import Image
+          im = Image.open(sys.argv[1]).convert("RGB")
+          w = 380
+          h = max(1, int(im.height * w / im.width))
+          im = im.resize((w, h))
+          buf = io.BytesIO()
+          im.save(buf, "JPEG", quality=70)
+          b = base64.b64encode(buf.getvalue()).decode()
+          print("SHOTBASE64_BEGIN " + str(len(b)))
+          for i in range(0, len(b), 3000):
+              print("B64:" + b[i:i+3000])
+          print("SHOTBASE64_END")
+          PY
+          cat > /home/runner/run_test.sh <<'SH'
+          #!/bin/bash
+          set -x
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          adb shell getprop ro.product.cpu.abilist
+          adb install-multiple -r -t /home/runner/slsapks/com.CheesecakeDev.StreamerLifeSimulator.apk /home/runner/slsapks/config.arm64_v8a.apk /home/runner/slsapks/UnityDataAssetPack.apk 2>&1 | tail -3
+          adb shell pm list packages | grep -i cheesecake || echo PKG_NOT_INSTALLED
+          adb shell wm size
+          adb logcat -c || true
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          sleep 30
+          adb shell input tap 1694 911
+          sleep 8
+          adb shell input tap 1694 911
+          sleep 10
+          adb exec-out screencap -p > /home/runner/shots/menu.png 2>/dev/null || true
+          echo "==== MENU ===="
+          python3 /home/runner/shot.py /home/runner/shots/menu.png || echo SHOT_MENU_FAIL
+          adb shell input tap 123 259
+          for i in $(seq 1 30); do
+            sleep 10
+            T=$((i*10))
+            adb exec-out screencap -p > /home/runner/shots/L_$T.png 2>/dev/null || true
+            echo "load_t=${T}s shot=$(md5sum /home/runner/shots/L_$T.png 2>/dev/null | cut -d' ' -f1) pid=$(adb shell pidof $PKG | tr -d '\r')"
+            if ! adb shell pidof $PKG > /dev/null; then echo "PROCESS_GONE_AFTER_LOAD_${T}s"; break; fi
+          done
+          for T in 10 20 30 40 60 90 120 180 240 300; do
+            if [ -f /home/runner/shots/L_$T.png ]; then
+              echo "==== LOAD SHOT t=$T ===="
+              python3 /home/runner/shot.py /home/runner/shots/L_$T.png || echo SHOT_FAIL_$T
+            fi
+          done
+          echo "==== CRASH BUFFER ===="
+          adb logcat -b crash -d -v threadtime | tail -100
+          echo "==== FATAL FILTER ===="
+          adb logcat -d -v threadtime | grep -iE "FATAL|AndroidRuntime|tombstone|lowmemorykiller|am_kill|signal |backtrace|il2cpp|Exception|SIGSEGV|SIGABRT" | tail -120
+          echo "==== UNITY LINES ===="
+          adb logcat -d -v threadtime | grep -iE "Unity|il2cpp|Resources|Loading" | tail -60
+          SH
+          chmod +x /home/runner/run_test.sh
+          wc -l /home/runner/run_test.sh
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096
+          heap-size: 512
+          disk-size: 8192
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash /home/runner/run_test.sh
