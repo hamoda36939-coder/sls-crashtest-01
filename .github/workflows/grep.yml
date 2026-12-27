@@ -1,0 +1,106 @@
+name: sls-grep
+on:
+  workflow_dispatch:
+jobs:
+  g:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Fetch build
+        run: |
+          set -e
+          mkdir -p /home/runner/slsapks
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk"
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          cd /home/runner/slsapks
+          unzip -o -q com.CheesecakeDev.StreamerLifeSimulator.apk 'assets/bin/Data/Managed/Metadata/global-metadata.dat' -d base
+          unzip -o -q config.arm64_v8a.apk 'lib/arm64-v8a/libil2cpp.so' -d cfg
+          ls -l base/assets/bin/Data/Managed/Metadata/global-metadata.dat cfg/lib/arm64-v8a/libil2cpp.so
+      - name: Get Il2CppDumper
+        run: |
+          set -e
+          URL=$(curl -s https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep -o '"browser_download_url": *"[^"]*"' | head -1 | cut -d'"' -f4)
+          echo "URL=$URL"
+          curl -sL -o /home/runner/dumper.zip "$URL"
+          mkdir -p /home/runner/dumper && unzip -o -q /home/runner/dumper.zip -d /home/runner/dumper
+          ls /home/runner/dumper | head
+      - name: Run dumper
+        run: |
+          set -x
+          cd /home/runner
+          export DOTNET_ROLL_FORWARD=LatestMajor
+          dotnet dumper/Il2CppDumper.dll slsapks/cfg/lib/arm64-v8a/libil2cpp.so slsapks/base/assets/bin/Data/Managed/Metadata/global-metadata.dat dump 2>&1 | tail -10
+          ls -l dump
+          wc -l dump/dump.cs
+      - name: Upload dumpcs
+        continue-on-error: true
+        run: |
+          set -x
+          cd /home/runner
+          zip -q -9 dumpcs.zip dump/dump.cs
+          ls -l dumpcs.zip
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4)
+          echo "SERVER=$SERVER"
+          RESP=$(curl -s -F "file=@/home/runner/dumpcs.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile")
+          echo "UPLOAD_RESPONSE=$RESP"
+      - name: Grep money
+        run: |
+          cd /home/runner
+          cat > /home/runner/g.py <<'PY'
+          import re, bisect
+          lines = open('/home/runner/dump/dump.cs', encoding='utf-8', errors='replace').read().splitlines()
+          print('DUMP_LINES', len(lines))
+          decl = re.compile(r'^\s*(?:public|internal|private|protected)\s+(?:sealed\s+|abstract\s+|static\s+|partial\s+)*(?:class|struct|enum|interface)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::|$)')
+          blocks = []
+          i = 0
+          while i < len(lines):
+              m = decl.match(lines[i])
+              if m:
+                  j = i + 1
+                  while j < len(lines) and lines[j] != '}':
+                      j += 1
+                  blocks.append((m.group(1), i, min(j, len(lines) - 1)))
+                  i = j + 1
+              else:
+                  i += 1
+          print('CLASSES', len(blocks))
+          starts = [b[1] for b in blocks]
+          def owner(ln):
+              k = bisect.bisect_right(starts, ln) - 1
+              return blocks[k][0] if k >= 0 else '?'
+          tdi = {}
+          for k, (name, s, e) in enumerate(blocks):
+              for back in range(1, 5):
+                  if s - back >= 0:
+                      mm = re.match(r'\s*// TypeDefIndex: (\d+)', lines[s - back])
+                      if mm:
+                          tdi[int(mm.group(1))] = k
+                          break
+          print('TDI_COUNT', len(tdi))
+          for want in (2260, 2009):
+              k = tdi.get(want)
+              if k is None:
+                  print('===== MISSING TypeDefIndex %s =====' % want)
+                  continue
+              name, s, e = blocks[k]
+              print('===== BEGIN %s (TypeDefIndex %s) lines %d-%d =====' % (name, want, s, e))
+              print('\n'.join(lines[s:e + 1]))
+              print('===== END %s =====' % name)
+          chat = [b for b in blocks if b[0] == 'Chat']
+          print('CHAT_TOPLEVEL_MATCHES', len(chat))
+          for (name, s, e) in chat[:2]:
+              print('===== BEGIN Chat lines %d-%d =====' % (s, e))
+              print('\n'.join(lines[s:e + 1]))
+              print('===== END Chat =====')
+          pat = re.compile(r'\b(money|cash|coins?|balance|wallet|currency|dollars?|bank|salary|income)\b', re.I)
+          hits = 0
+          printed = 0
+          for idx, l in enumerate(lines):
+              if pat.search(l) and (';' in l or '(' in l or '=' in l):
+                  hits += 1
+                  if printed < 600:
+                      print('HIT | %s | %d | %s' % (owner(idx), idx + 1, l.strip()[:160]))
+                      printed += 1
+          print('MONEY_HITS_TOTAL', hits, 'PRINTED', printed)
+          PY
+          python3 /home/runner/g.py
