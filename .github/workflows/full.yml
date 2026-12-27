@@ -1,0 +1,74 @@
+name: sls-full
+on:
+ workflow_dispatch:
+jobs:
+ a:
+  runs-on: ubuntu-latest
+  timeout-minutes: 45
+  steps:
+  - name: Enable KVM
+    run: |
+      echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+      sudo udevadm control --reload-rules
+      sudo udevadm trigger --name-match=kvm
+  - name: Fetch build
+    run: |
+      mkdir -p /home/runner/slsapks /home/runner/out
+      curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/a73358ec-0875-4d24-b158-f304ee31cc53/StreamerLife_loaderonly.xapk"
+      unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+      ls -l /home/runner/slsapks
+      cat > /home/runner/a.sh <<'SH'
+      #!/bin/bash
+      PKG=com.CheesecakeDev.StreamerLifeSimulator
+      S=$GITHUB_STEP_SUMMARY
+      O=/home/runner/out
+      adb root >/dev/null 2>&1 || true
+      sleep 3
+      adb wait-for-device
+      adb install-multiple -r -t /home/runner/slsapks/*.apk 2>&1 | tail -2
+      adb logcat -c || true
+      adb logcat -b all -v threadtime > $O/logcat.txt 2>&1 &
+      LP=$!
+      adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+      sleep 4
+      PID=$(adb shell pidof $PKG | tr -d '\r')
+      sleep 42
+      kill $LP 2>/dev/null || true
+      T=$(adb shell "ls -t /data/tombstones 2>/dev/null | head -1" | tr -d '\r')
+      adb shell "cat /data/tombstones/$T" > $O/tomb.txt 2>&1 || true
+      if [ -n "$PID" ]; then grep " $PID " $O/logcat.txt > $O/pidlog.txt; else cp $O/logcat.txt $O/pidlog.txt; fi
+      grep -n -A 3 -i "abort message" $O/logcat.txt > $O/abortmsg.txt 2>/dev/null || true
+      grep -n -i "abort message" -A 3 $O/tomb.txt >> $O/abortmsg.txt 2>/dev/null || true
+      {
+      echo "## FULL READ"
+      echo "PID=$PID TOMB=$T"
+      echo "### abort message"
+      echo '```'
+      head -30 $O/abortmsg.txt
+      echo '```'
+      echo "### tombstone full"
+      echo '```'
+      cat $O/tomb.txt
+      echo '```'
+      echo "### pid logcat linecount"
+      wc -l < $O/pidlog.txt
+      echo "### pid logcat FULL"
+      echo '```'
+      cat $O/pidlog.txt
+      echo '```'
+      } >> $S
+      SH
+      chmod +x /home/runner/a.sh
+  - name: Run on emulator
+    uses: reactivecircus/android-emulator-runner@v2
+    with:
+      api-level: 30
+      target: google_apis
+      arch: x86_64
+      profile: pixel_5
+      ram-size: 4096
+      heap-size: 512
+      disk-size: 8192
+      disable-animations: true
+      emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+      script: bash /home/runner/a.sh
