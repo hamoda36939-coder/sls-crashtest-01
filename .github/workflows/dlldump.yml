@@ -1,0 +1,33 @@
+name: sls-dlldump
+on:
+  workflow_dispatch:
+jobs:
+  d:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: All
+        run: |
+          S=$GITHUB_STEP_SUMMARY
+          echo "## DUMMYDLL FULL" >> $S
+          mkdir -p /home/runner/slsapks /home/runner/dump
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk" || true
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks || true
+          cd /home/runner/slsapks
+          unzip -o -q com.CheesecakeDev.StreamerLifeSimulator.apk 'assets/bin/Data/Managed/Metadata/global-metadata.dat' -d base || true
+          unzip -o -q config.arm64_v8a.apk 'lib/arm64-v8a/libil2cpp.so' -d cfg || true
+          URL=$(curl -s https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep -o '"browser_download_url": *"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          curl -sL -o /home/runner/dumper.zip "$URL" || true
+          mkdir -p /home/runner/dumper && unzip -o -q /home/runner/dumper.zip -d /home/runner/dumper || true
+          cd /home/runner
+          export DOTNET_ROLL_FORWARD=LatestMajor
+          script -qec "dotnet dumper/Il2CppDumper.dll slsapks/cfg/lib/arm64-v8a/libil2cpp.so slsapks/base/assets/bin/Data/Managed/Metadata/global-metadata.dat dump" /dev/null 2>&1 | tail -3 || true
+          sleep 3
+          echo "dummydll_count: $(ls /home/runner/dump/DummyDll 2>/dev/null | wc -l)" >> $S
+          ls -l /home/runner/dump/DummyDll/UnityEngine.TextRenderingModule.dll >> $S 2>/dev/null || echo "TextRenderingModule MISSING" >> $S
+          cd /home/runner/dump && zip -q -9 -r /home/runner/dummydll_all.zip DummyDll || true
+          ls -l /home/runner/dummydll_all.zip >> $S
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          RESP=$(curl -s -F "file=@/home/runner/dummydll_all.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile") || true
+          PAGE=$(echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          echo "page: $PAGE" >> $S
