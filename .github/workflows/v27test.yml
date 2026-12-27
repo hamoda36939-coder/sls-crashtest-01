@@ -1,0 +1,123 @@
+name: sls-v27test
+on:
+  workflow_dispatch:
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Fetch build
+        run: |
+          mkdir -p /home/runner/slsapks /home/runner/out
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/ca34aba9-75a7-4e26-a775-fe3747598e93/StreamerLife_v27.xapk"
+          sha256sum /home/runner/slsapks/s.xapk | tee /home/runner/sha.txt
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks
+          ls -l /home/runner/slsapks
+          python3 -m pip install --quiet pillow || true
+          cat > /home/runner/shot.py <<'PY'
+          import base64, io, sys
+          from PIL import Image
+          im = Image.open(sys.argv[1]).convert("RGB")
+          w = 420
+          h = max(1, int(im.height * w / im.width))
+          im = im.resize((w, h))
+          buf = io.BytesIO()
+          im.save(buf, "JPEG", quality=65)
+          b = base64.b64encode(buf.getvalue()).decode()
+          print("SHOTBEGIN " + str(len(b)))
+          for i in range(0, len(b), 3000):
+              print("B64:" + b[i:i+3000])
+          print("SHOTEND")
+          PY
+          cat > /home/runner/t.sh <<'SH'
+          #!/bin/bash
+          PKG=com.CheesecakeDev.StreamerLifeSimulator
+          S=$GITHUB_STEP_SUMMARY
+          O=/home/runner/out
+          adb root >/dev/null 2>&1 || true
+          sleep 3
+          adb wait-for-device
+          adb shell getprop ro.product.cpu.abilist
+          INSTALL=$(adb install-multiple -r -t /home/runner/slsapks/*.apk 2>&1 | tail -3)
+          adb shell pm list packages | grep -i cheesecake || echo NOT_INSTALLED
+          adb logcat -c || true
+          adb logcat -b all -v threadtime > $O/logcat.txt 2>&1 &
+          LP=$!
+          adb shell monkey -p $PKG -c android.intent.category.LAUNCHER 1
+          sleep 45
+          adb shell pidof $PKG > /dev/null && A45=yes || A45=no
+          adb shell input tap 1694 911
+          sleep 8
+          adb shell input tap 1694 911
+          sleep 15
+          adb exec-out screencap -p > $O/menu.png 2>/dev/null || true
+          adb shell pidof $PKG > /dev/null && AMENU=yes || AMENU=no
+          adb shell input tap 123 259
+          LAST=0; DEATH=0
+          for i in $(seq 1 18); do
+            sleep 10
+            T=$((i*10))
+            if adb shell pidof $PKG > /dev/null 2>&1; then LAST=$T; else DEATH=$T; break; fi
+          done
+          adb exec-out screencap -p > $O/end.png 2>/dev/null || true
+          kill $LP 2>/dev/null || true
+          EXT=/sdcard/Android/data/$PKG/files
+          adb shell ls -lR $EXT > $O/tree.txt 2>&1 || true
+          adb shell "ls -l $EXT/MelonLoader" > $O/mldir.txt 2>&1 || true
+          adb shell cat $EXT/MelonLoader/Latest-Bootstrap.log > $O/boot.log 2>&1 || true
+          adb shell cat $EXT/MelonLoader/Latest.log > $O/latest.log 2>&1 || true
+          adb shell "cat $EXT/MelonLoader/Latest-Bootstrap.log" >> $S 2>&1 || true
+          grep -iE "melonloader|bootstrap|coreclr|hostfxr|harmony|1xZet|il2cpp_init|Mods" $O/logcat.txt > $O/melon.txt 2>/dev/null || true
+          grep -iE "Fatal signal|SIGTRAP|SIGSEGV|SIGABRT|AndroidRuntime|is corrupted|Position out of bounds" $O/logcat.txt > $O/crash.txt 2>/dev/null || true
+          {
+            echo "## V27 TEST"
+            echo ""
+            echo "install: $INSTALL"
+            echo ""
+            echo "alive_45s: $A45   alive_at_menu: $AMENU   last_alive_s_after_newgame: $LAST   death_s: $DEATH"
+            echo ""
+            echo "### MelonLoader dir"
+            echo '```'
+            head -20 $O/mldir.txt 2>/dev/null
+            echo '```'
+            echo "### melon logcat lines"
+            echo '```'
+            head -50 $O/melon.txt 2>/dev/null
+            echo '```'
+            echo "### crash lines"
+            echo '```'
+            head -25 $O/crash.txt 2>/dev/null
+            echo '```'
+            echo "### Latest.log"
+            echo '```'
+            head -40 $O/latest.log 2>/dev/null
+            echo '```'
+            echo "### files tree"
+            echo '```'
+            head -40 $O/tree.txt 2>/dev/null
+            echo '```'
+            echo "### shot menu"
+            python3 /home/runner/shot.py $O/menu.png 2>/dev/null || echo NOSHOT
+            echo "### shot end"
+            python3 /home/runner/shot.py $O/end.png 2>/dev/null || echo NOSHOT
+          } >> $S
+          SH
+          chmod +x /home/runner/t.sh
+      - name: Run on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096
+          heap-size: 512
+          disk-size: 8192
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot
+          script: bash /home/runner/t.sh
