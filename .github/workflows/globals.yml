@@ -1,0 +1,46 @@
+name: sls-globals
+on:
+  workflow_dispatch:
+jobs:
+  g:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: All
+        run: |
+          S=$GITHUB_STEP_SUMMARY
+          echo "## GLOBALS" >> $S
+          mkdir -p /home/runner/slsapks /home/runner/dump
+          curl -sL -b "accountToken=NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" -o /home/runner/slsapks/s.xapk "https://store4.gofile.io/download/web/9d91cc4a-eaa6-48f7-b6f8-a241847f72ad/StreamerLife_1.8_fixed2_arm64.xapk" || true
+          unzip -o -q /home/runner/slsapks/s.xapk -d /home/runner/slsapks || true
+          cd /home/runner/slsapks
+          unzip -o -q com.CheesecakeDev.StreamerLifeSimulator.apk 'assets/bin/Data/Managed/Metadata/global-metadata.dat' -d base || true
+          unzip -o -q config.arm64_v8a.apk 'lib/arm64-v8a/libil2cpp.so' -d cfg || true
+          URL=$(curl -s https://api.github.com/repos/Perfare/Il2CppDumper/releases/latest | grep -o '"browser_download_url": *"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          curl -sL -o /home/runner/dumper.zip "$URL" || true
+          mkdir -p /home/runner/dumper && unzip -o -q /home/runner/dumper.zip -d /home/runner/dumper || true
+          cd /home/runner
+          export DOTNET_ROLL_FORWARD=LatestMajor
+          script -qec "dotnet dumper/Il2CppDumper.dll slsapks/cfg/lib/arm64-v8a/libil2cpp.so slsapks/base/assets/bin/Data/Managed/Metadata/global-metadata.dat dump" /dev/null 2>&1 | tail -3 || true
+          sleep 3
+          echo "dump_lines: $(wc -l < /home/runner/dump/dump.cs 2>/dev/null)" >> $S
+          echo "### typedef 2260" >> $S
+          echo '```' >> $S
+          grep -n -A 6 -B 4 "// TypeDefIndex: 2260$" /home/runner/dump/dump.cs | head -20 >> $S || true
+          echo '```' >> $S
+          L=$(grep -n "// TypeDefIndex: 2260$" /home/runner/dump/dump.cs | head -1 | cut -d: -f1)
+          echo "line_of_2260: $L" >> $S
+          if [ -n "$L" ]; then
+            START=$((L-8)); END=$((L+150))
+            sed -n "${START},${END}p" /home/runner/dump/dump.cs > /home/runner/globals_block.cs
+          fi
+          echo "### global-ish types" >> $S
+          echo '```' >> $S
+          grep -nE "^public (class|struct|enum) .*[Gg]lobal" /home/runner/dump/dump.cs | head -20 >> $S || true
+          echo '```' >> $S
+          ls -l /home/runner/globals_block.cs >> $S 2>/dev/null || true
+          cd /home/runner && zip -q -9 globals.zip globals_block.cs 2>/dev/null || true
+          SERVER=$(curl -s https://api.gofile.io/servers | grep -o '"name":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          RESP=$(curl -s -F "file=@/home/runner/globals.zip" -H "Authorization: Bearer NeRm4SuNxZ69E3Xf1qP0j7UFOcwadYtL" "https://$SERVER.gofile.io/contents/uploadfile") || true
+          PAGE=$(echo "$RESP" | grep -o '"downloadPage":"[^"]*"' | head -1 | cut -d'"' -f4) || true
+          echo "page: $PAGE" >> $S
